@@ -21,8 +21,8 @@ import modal
 
 # flexaccess-keys has no image, so its release binary is downloaded and
 # checked against this digest.
-FLEXACCESS_KEYS_VERSION = "0.3.1"
-FLEXACCESS_KEYS_SHA256 = "69fd6dba2836c5f7e9f4729f59c5b2fc845179042bf6f4619c88cb8577603353"
+FLEXACCESS_KEYS_VERSION = "0.3.2"
+FLEXACCESS_KEYS_SHA256 = "9ed11e5228cb99db2cece9398a347288fd73afe443f61bc2410a2903999ea8fb"
 FLEXACCESS_KEYS_URL = (
     "https://github.com/flexaccessdev/flexaccess-keys/releases/download/"
     f"v{FLEXACCESS_KEYS_VERSION}/flexaccess-keys-linux-amd64.gz"
@@ -33,9 +33,8 @@ FLEXTUNNEL_DIR = "/flextunnel"
 FLEXTUNNEL_KEY = f"{FLEXTUNNEL_DIR}/client.key"
 key_volume = modal.Volume.from_name("flextunnel-client", create_if_missing=True)
 
-# Debian 13, because the flexaccess-keys binary needs glibc 2.38 or newer.
 image = (
-    modal.Image.from_registry("debian:trixie-slim", add_python="3.12")
+    modal.Image.debian_slim(python_version="3.12")
     .apt_install("curl", "ca-certificates")
     .run_commands(
         f"curl -fsSL -o /tmp/keys.gz {FLEXACCESS_KEYS_URL}"
