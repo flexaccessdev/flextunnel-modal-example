@@ -183,11 +183,11 @@ connection.
 ## Run
 
 ```bash
-# an audio file, or anything else ffmpeg reads over HTTP, such as an HLS playlist
+# one audio file, over HTTP or HTTPS
 uv run modal run transcribe_app.py --url https://media.home.example/shows/episode.mp3 --language en
 
 # another model, another output file
-uv run modal run transcribe_app.py --url https://media.home.example/shows/episode.m3u8 \
+uv run modal run transcribe_app.py --url https://media.home.example/shows/episode.mp3 \
   --model large-v3 --output episode.jsonl
 
 # another GPU, or none
@@ -283,8 +283,13 @@ Four pieces. They are the same on any container platform:
   `allow_implicit_loopback = false`. To revoke the client, remove its line from
   `authorized_clients` and restart the server.
 - **A stalled or broken fetch ends the run.** `ffmpeg` gives up on a connection that is silent for
-  30 seconds, and runs with `-xerror`, so a download that is cut off fails the run instead of being
-  transcribed as if it were the whole recording. The same flag fails a file with a damaged frame.
+  30 seconds, and runs with `-xerror`, so a file whose download is cut off fails the run instead of
+  being transcribed as if it were the whole recording. The same flag fails a file with a damaged
+  frame.
+- **Point it at a single file, not a playlist.** `ffmpeg` reads an HLS playlist too, but it skips a
+  segment it cannot fetch and still reports success, `-xerror` or not. The transcript would then
+  have a gap and end with `stream_end` all the same. This sample does not detect that, so the
+  completeness of a transcript is only checked for a single file.
 - **If your upload speed is the limit**, shrink what crosses it: serve compressed audio rather than
   WAV. The next step up is to fetch in a function with no GPU, into a Modal Volume, and start the
   GPU function only once the audio is in the cloud. This sample keeps to one function.

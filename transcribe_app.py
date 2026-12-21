@@ -240,6 +240,10 @@ def _fetch_audio(url: str, dest: Path, proxy: str) -> tuple[float, float]:
     that is cut off partway still exits 0, and the part that arrived would be
     transcribed and marked complete. The price: a file with a damaged frame
     fails too, instead of being transcribed around the damage.
+
+    That covers a single file only. Given an HLS playlist, ffmpeg skips a
+    segment it cannot fetch and exits 0 even with -xerror, so a playlist can
+    come back with a gap. This sample does not detect that (see README).
     """
     # ffmpeg sends http:// and https:// (as CONNECT) through http_proxy. The
     # S3 keys stay out of its environment.
