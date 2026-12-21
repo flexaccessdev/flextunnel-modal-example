@@ -236,14 +236,12 @@ def _fetch_audio(url: str, dest: Path, proxy: str) -> tuple[float, float]:
     Returns (seconds of audio, seconds it took). The time is decided mostly by
     the upload speed of the site that serves the audio, and all of it is billed.
 
-    -xerror makes ffmpeg exit non-zero on any error. Without it, a download
-    that is cut off partway still exits 0, and the part that arrived would be
-    transcribed and marked complete. The price: a file with a damaged frame
-    fails too, instead of being transcribed around the damage.
-
-    That covers a single file only. Given an HLS playlist, ffmpeg skips a
-    segment it cannot fetch and exits 0 even with -xerror, so a playlist can
-    come back with a gap. This sample does not detect that (see README).
+    -xerror makes the read and decoding errors ffmpeg detects fatal, so a
+    download it sees break fails the run, and so does a file with a damaged
+    frame. It is not a completeness check: some interrupted transfers look
+    like a normal end to ffmpeg (a chunked response that stops early, a
+    skipped HLS segment), and this sample does not verify that the whole
+    recording arrived (see README).
     """
     # ffmpeg sends http:// and https:// (as CONNECT) through http_proxy. The
     # S3 keys stay out of its environment.
@@ -381,10 +379,12 @@ def check(url: str = "") -> None:
 def transcribe(url: str, language: str = "", model: str = DEFAULT_MODEL, upload_to: str = "") -> str:
     """Fetch the audio at `url` through the tunnel, transcribe it, return JSONL.
 
-    Each line is {"type": "transcript", "start", "end", "text"}, and a complete
-    transcript ends with {"type": "stream_end"}. With `upload_to`
-    (s3://bucket/key) the JSONL is also uploaded when the run ends, however it
-    ends: a failed or interrupted run leaves its partial transcript there.
+    Each line is {"type": "transcript", "start", "end", "text"}. The last line
+    is {"type": "stream_end"} once all the audio that was fetched has been
+    transcribed; it does not say the whole recording was fetched. With
+    `upload_to` (s3://bucket/key) the JSONL is also uploaded when the run ends,
+    however it ends: a failed or interrupted run leaves its partial transcript
+    there, without that last line.
     """
     import ctranslate2
     import numpy as np

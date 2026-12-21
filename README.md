@@ -197,6 +197,8 @@ TRANSCRIBE_GPU=cpu uv run modal run transcribe_app.py --url https://media.home.e
 
 The transcript is printed and saved as `<name>.jsonl`: one `{"type": "transcript", "start", "end",
 "text"}` line per segment, then `{"type": "stream_end"}`. Without `--language` the model detects it.
+`stream_end` says the run transcribed all the audio it fetched, not that the whole recording was
+fetched (see [Keep in mind](#keep-in-mind)).
 
 The first run builds the image and downloads the model into the `flextunnel-transcribe-cache`
 Volume. Later runs reuse both.
@@ -282,14 +284,13 @@ Four pieces. They are the same on any container platform:
   workspace reaches what the server routes. Route only the names the job needs, and keep
   `allow_implicit_loopback = false`. To revoke the client, remove its line from
   `authorized_clients` and restart the server.
-- **A stalled or broken fetch ends the run.** `ffmpeg` gives up on a connection that is silent for
-  30 seconds, and runs with `-xerror`, so a file whose download is cut off fails the run instead of
-  being transcribed as if it were the whole recording. The same flag fails a file with a damaged
-  frame.
-- **Point it at a single file, not a playlist.** `ffmpeg` reads an HLS playlist too, but it skips a
-  segment it cannot fetch and still reports success, `-xerror` or not. The transcript would then
-  have a gap and end with `stream_end` all the same. This sample does not detect that, so the
-  completeness of a transcript is only checked for a single file.
+- **The sample does not verify that the whole recording arrived.** `ffmpeg` gives up on a
+  connection that is silent for 30 seconds, and runs with `-xerror`, so the read and decoding errors
+  it detects fail the run, a file with a damaged frame included. Some interrupted transfers still
+  look like a normal end to it: a chunked HTTP response that stops early, or an HLS playlist with a
+  segment it cannot fetch, which it skips. The audio that arrived is then transcribed, and the
+  transcript ends with `stream_end` like any other. If that matters, compare the `fetch:` line's
+  seconds of audio with the length you expect, and prefer a single file to a playlist.
 - **If your upload speed is the limit**, shrink what crosses it: serve compressed audio rather than
   WAV. The next step up is to fetch in a function with no GPU, into a Modal Volume, and start the
   GPU function only once the audio is in the cloud. This sample keeps to one function.
