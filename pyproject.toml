@@ -1,0 +1,9 @@
+[project]
+name = "flextunnel-modal-example"
+version = "0.1.0"
+description = "Transcribe audio that only a private network serves, on a Modal GPU, through a flextunnel client"
+requires-python = ">=3.12"
+dependencies = ["modal>=1.2"]
+
+[tool.ruff]
+line-length = 120
