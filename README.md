@@ -26,7 +26,8 @@ Modal container (GPU)                                  your home or office
 - Only the hostnames you route go through the tunnel. Model downloads and everything else connect
   directly from the container.
 
-The whole sample is one file, [`transcribe_app.py`](transcribe_app.py). The general method, for any
+The sample is one file, [`transcribe_app.py`](transcribe_app.py), plus
+[`keygen_app.py`](keygen_app.py), which makes the client's key. The general method, for any
 container platform, is in the guide
 [Reach private services from a container](https://flexaccess.dev/flextunnel/from-containers).
 
@@ -37,7 +38,7 @@ Read these before the first run. The second one decides what a run costs.
 1. **A flextunnel server at the site, running while jobs run.** Any machine that can reach the audio
    host: Linux with the CLI, or macOS or Windows with the desktop app. It needs no root, no public
    address and no forwarded port. If it is off or asleep, a run fails within a minute instead of
-   transcribing.
+   transcribing. That minute is on a GPU container, so run `check` first.
 
 2. **Enough upload speed at the site.** The audio travels from your site to the cloud, so the speed
    that counts is your connection's _upload_ speed, which on cable and DSL lines is often a small
@@ -90,10 +91,13 @@ The container authenticates to your server with a key of its own. This makes it 
 it in the `flextunnel-client` Volume, and prints its public key ID:
 
 ```bash
-uv run modal run transcribe_app.py::flextunnel_keygen
+uv run modal run keygen_app.py::flextunnel_keygen
 ```
 
 Keep the `mldsa87-id:...` line it prints for the next step. The private key never leaves Modal.
+
+Key generation is an app of its own because Modal resolves every Secret an app names before it runs
+any of its functions, and the Secret `transcribe_app.py` needs is only created in step 3.
 
 ### 2. The server, at your site
 
@@ -197,14 +201,15 @@ The transcript is printed and saved as `<name>.jsonl`: one `{"type": "transcript
 The first run builds the image and downloads the model into the `flextunnel-transcribe-cache`
 Volume. Later runs reuse both.
 
-Each run ends with where its billed time went, for example:
+A run that gets past the server check logs how long each stage took, for example:
 
 ```
 time: tunnel 0.9 s, fetch 14.2 s, model 3.1 s, transcribe 41.7 s, upload 0.3 s
 ```
 
 `fetch` is the part your upload speed decides. If it rivals `transcribe`, see
-[Requirements](#requirements).
+[Requirements](#requirements). The stages are not the whole bill: the container's start and the
+function's last steps are billed too.
 
 A URL whose host is not a routed domain is fetched directly from the container, without the tunnel.
 
@@ -255,17 +260,18 @@ jsonl = transcribe.remote(
 
 ## How the tunnel part works
 
-Four pieces, all in `transcribe_app.py`. They are the same on any container platform:
+Four pieces. They are the same on any container platform:
 
-1. **The binary in the image.** One `COPY --from=ghcr.io/flexaccessdev/flextunnel:vX.Y.Z` line. No
+1. **The binary in the image** (`transcribe_app.py`). One `COPY --from=ghcr.io/flexaccessdev/flextunnel:vX.Y.Z` line. No
    package, no capability, no device.
-2. **The key in the platform's storage.** A Modal Volume here. The function copies it to a private
+2. **The key in the platform's storage.** A Modal Volume here, filled by `keygen_app.py`. The function copies it to a private
    file and writes a short client config beside it: the proxy port, the key, and one
    destination with the server's endpoint ID, its key fingerprint and the routed domains.
 3. **The client beside the job.** `flextunnel_proxy()` starts `flextunnel client start` as a child
    process, waits for its proxy port, then asks for the server's status page through it. Starting
    the client connects nothing, so that request is what makes it dial and authenticate: a server
-   that is down, or that does not list this client, fails the run before any transcription.
+   that is down, or that does not list this client, fails the run before the fetch and the model
+   load.
 4. **The proxy handed to whatever fetches.** `ffmpeg` gets `http_proxy` in its environment, and the
    S3 upload uses the same proxy. The Python process itself has no proxy set, so the model download
    from Hugging Face goes direct.
@@ -276,8 +282,9 @@ Four pieces, all in `transcribe_app.py`. They are the same on any container plat
   workspace reaches what the server routes. Route only the names the job needs, and keep
   `allow_implicit_loopback = false`. To revoke the client, remove its line from
   `authorized_clients` and restart the server.
-- **A stalled fetch is cut off.** `ffmpeg` gives up on a connection that is silent for 30 seconds,
-  so a server that goes away mid-run ends the run instead of holding a GPU until the timeout.
+- **A stalled or broken fetch ends the run.** `ffmpeg` gives up on a connection that is silent for
+  30 seconds, and runs with `-xerror`, so a download that is cut off fails the run instead of being
+  transcribed as if it were the whole recording. The same flag fails a file with a damaged frame.
 - **If your upload speed is the limit**, shrink what crosses it: serve compressed audio rather than
   WAV. The next step up is to fetch in a function with no GPU, into a Modal Volume, and start the
   GPU function only once the audio is in the cloud. This sample keeps to one function.

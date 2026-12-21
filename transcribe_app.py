@@ -10,7 +10,8 @@ be written back to an S3-compatible store at the same site.
 Usage (from this folder; the README has the one-time setup):
 
     # once: make the client's key inside Modal and print its public key ID
-    uv run modal run transcribe_app.py::flextunnel_keygen
+    # (its own app, keygen_app.py, so it runs before the server's Secret exists)
+    uv run modal run keygen_app.py::flextunnel_keygen
 
     # no GPU: check the tunnel and time the fetch before paying for a GPU
     uv run modal run transcribe_app.py::check --url https://media.home.example/talk.mp3
@@ -64,15 +65,6 @@ S3_SECRET_KEYS = ["S3_ENDPOINT_URL", "S3_REGION", "S3_ACCESS_KEY_ID", "S3_SECRET
 # this is pinned: move it when you upgrade the server.
 FLEXTUNNEL_VERSION = "0.0.141"
 FLEXTUNNEL_IMAGE = f"ghcr.io/flexaccessdev/flextunnel:v{FLEXTUNNEL_VERSION}"
-# flexaccess-keys makes the client's key (flextunnel_keygen). It has no image,
-# so its release binary is downloaded and checked against this digest.
-FLEXACCESS_KEYS_VERSION = "0.3.1"
-FLEXACCESS_KEYS_SHA256 = "69fd6dba2836c5f7e9f4729f59c5b2fc845179042bf6f4619c88cb8577603353"
-FLEXACCESS_KEYS_URL = (
-    "https://github.com/flexaccessdev/flexaccess-keys/releases/download/"
-    f"v{FLEXACCESS_KEYS_VERSION}/flexaccess-keys-linux-amd64.gz"
-)
-
 # The Modal Secret that says which server to dial and what to send through it.
 FLEXTUNNEL_SECRET = "flextunnel-server"
 FLEXTUNNEL_SECRET_KEYS = [
@@ -89,24 +81,16 @@ app = modal.App(APP_NAME)
 
 # Model weights, downloaded on the first run and reused after it.
 cache_volume = modal.Volume.from_name("flextunnel-transcribe-cache", create_if_missing=True)
-# The flextunnel client's private key. It is made in a container and stays here.
+# The flextunnel client's private key, made there by keygen_app.py.
 key_volume = modal.Volume.from_name("flextunnel-client", create_if_missing=True)
 
 COPY_FLEXTUNNEL = f"COPY --from={FLEXTUNNEL_IMAGE} /usr/local/bin/flextunnel /usr/local/bin/flextunnel"
 
-# Small image for the two functions that need no GPU: flextunnel_keygen, check.
-# Debian 13, because the flexaccess-keys binary needs glibc 2.38 or newer
-# (flextunnel itself runs on 2.28 and up).
+# Small image for `check`, which needs no GPU.
 light_image = (
-    modal.Image.from_registry("debian:trixie-slim", add_python="3.12")
-    .apt_install("ffmpeg", "curl", "ca-certificates")
+    modal.Image.debian_slim(python_version="3.12")
+    .apt_install("ffmpeg")
     .dockerfile_commands(COPY_FLEXTUNNEL)
-    .run_commands(
-        f"curl -fsSL -o /tmp/keys.gz {FLEXACCESS_KEYS_URL}"
-        f" && echo '{FLEXACCESS_KEYS_SHA256}  /tmp/keys.gz' | sha256sum -c -"
-        " && gunzip -c /tmp/keys.gz > /usr/local/bin/flexaccess-keys"
-        " && chmod 755 /usr/local/bin/flexaccess-keys && rm /tmp/keys.gz"
-    )
     .env({"PYTHONUNBUFFERED": "1"})
 )
 
@@ -143,7 +127,8 @@ def _check_server(proxy: str, timeout: float = 45.0) -> None:
 
     Starting the client connects nothing. The server's status page is answered
     by the server, through the tunnel, so asking for it makes the client dial
-    and authenticate before any billed GPU work starts.
+    and authenticate before the fetch and the model load. In `transcribe` the
+    GPU is already allocated by then; `check` asks the same without one.
     """
     url = f"http://flextunnel.internal/servers/{FLEXTUNNEL_DEST_NAME}/status.json"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy}))
@@ -163,20 +148,27 @@ def _check_server(proxy: str, timeout: float = 45.0) -> None:
 def _print_path(when: str) -> None:
     """Log how the client reaches the server: directly, or through a relay.
 
-    `client status` finds the running client by its control socket.
+    Diagnostic only, so it never raises: a status that cannot be read is
+    logged and the run goes on. `client status` finds the running client by
+    its control socket.
     """
-    res = subprocess.run(
-        ["flextunnel", "client", "status", "--json"],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        check=True,
-    )
-    paths = json.loads(res.stdout)["connections"].get(FLEXTUNNEL_DEST_NAME, {}).get("paths", [])
-    used = [p for p in paths if p.get("selected")] or paths
-    shown = ", ".join(p["display"] for p in used) or "not connected"
+    try:
+        res = subprocess.run(
+            ["flextunnel", "client", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=True,
+        )
+        paths = json.loads(res.stdout)["connections"].get(FLEXTUNNEL_DEST_NAME, {}).get("paths", [])
+        used = [p for p in paths if p.get("selected")] or paths
+        shown = ", ".join(p["display"] for p in used) or "not connected"
+        relayed = bool(used) and all(p["kind"] == "relay" for p in used)
+    except Exception as e:  # noqa: BLE001 - must not change the run's outcome
+        print(f"flextunnel path ({when}): unknown, could not read the client's status ({e!r})", flush=True)
+        return
     print(f"flextunnel path ({when}): {shown}", flush=True)
-    if used and all(p["kind"] == "relay" for p in used):
+    if relayed:
         print(
             "flextunnel: the connection is relayed, not direct. The public relays limit "
             "the rate of what they carry, so a large fetch will be slow (see README).",
@@ -195,7 +187,7 @@ def flextunnel_proxy(workdir: Path) -> Iterator[str]:
     if missing:
         raise RuntimeError(f"secret {FLEXTUNNEL_SECRET!r} lacks {', '.join(missing)}")
     if not Path(FLEXTUNNEL_KEY).exists():
-        raise RuntimeError("no client key; run: modal run transcribe_app.py::flextunnel_keygen")
+        raise RuntimeError("no client key; run: modal run keygen_app.py::flextunnel_keygen")
     routed = [d.strip() for d in os.environ["FLEXTUNNEL_ROUTED_DOMAINS"].split(",") if d.strip()]
     # A private copy of the key, readable by its owner only.
     key = workdir / "client.key"
@@ -243,6 +235,11 @@ def _fetch_audio(url: str, dest: Path, proxy: str) -> tuple[float, float]:
 
     Returns (seconds of audio, seconds it took). The time is decided mostly by
     the upload speed of the site that serves the audio, and all of it is billed.
+
+    -xerror makes ffmpeg exit non-zero on any error. Without it, a download
+    that is cut off partway still exits 0, and the part that arrived would be
+    transcribed and marked complete. The price: a file with a damaged frame
+    fails too, instead of being transcribed around the damage.
     """
     # ffmpeg sends http:// and https:// (as CONNECT) through http_proxy. The
     # S3 keys stay out of its environment.
@@ -251,6 +248,7 @@ def _fetch_audio(url: str, dest: Path, proxy: str) -> tuple[float, float]:
     cmd = [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "warning",
         "-rw_timeout", "30000000",  # give up on a connection that is silent for 30 s
+        "-xerror",
         "-i", url,
         "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le",
         "-y", str(dest),
@@ -336,29 +334,16 @@ def _upload_best_effort(path: Path, uri: str, proxy: str) -> None:
         _s3_put(path, uri, proxy)
         print(f"s3 upload: {path.stat().st_size} bytes -> {uri}", flush=True)
     except Exception as e:  # noqa: BLE001 - best effort: must not mask the run's outcome
-        detail = e.read().decode(errors="replace")[:500] if isinstance(e, urllib.error.HTTPError) else ""
+        detail = ""
+        if isinstance(e, urllib.error.HTTPError):
+            try:
+                detail = e.read(500).decode(errors="replace")
+            except Exception as read_error:  # noqa: BLE001 - the connection can drop mid-body
+                detail = f"(error body not read: {read_error!r})"
         print(f"s3 upload to {uri} failed: {e!r} {detail}", flush=True)
 
 
 # --- the Modal functions --------------------------------------------------------
-
-
-@app.function(image=light_image, volumes={FLEXTUNNEL_DIR: key_volume})
-def flextunnel_keygen() -> str:
-    """Make the client's key once, in the volume, and print its public key ID."""
-    if Path(FLEXTUNNEL_KEY).exists():
-        print("Client key already exists; reusing it.")
-    else:
-        subprocess.run(["flexaccess-keys", "generate-client-key", "-o", FLEXTUNNEL_KEY], check=True)
-        key_volume.commit()
-    shown = subprocess.run(
-        ["flexaccess-keys", "show-client-key", "--private-key-file", FLEXTUNNEL_KEY],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    print(shown)
-    return shown
 
 
 @app.function(
